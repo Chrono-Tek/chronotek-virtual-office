@@ -24,7 +24,7 @@ Until you sign in, the office shows clearly labeled sample operations so the flo
 - **Next.js App Router** serves the Virtual Office and the backend-for-frontend routes
 - **OAuth 2.0 Device Authorization Grant** is the primary sign-in, so the app works on any `*.apps.grok.bot` URL and inside Grok's embedded browser with zero redirect-URI setup
 - **PKCE** remains available as a secondary browser-redirect option
-- Chronotek tokens stay in a compressed, chunked, sealed `SameSite=None; Secure; Partitioned` HttpOnly cookie
+- Chronotek tokens stay in an encrypted server-side session. The browser only stores a tiny `SameSite=None; Secure; Partitioned` HttpOnly session-ID cookie
 - **BFF routes** call Chronotek MCP at [https://admin.mychronotek.com/mcp](https://admin.mychronotek.com/mcp), apply tiered caching (45s Live / 10m Warm / 45m Cold / on-demand Inspector), run six server-side CEP detectors, and return a privacy-stripped office snapshot
 
 ## Local setup
@@ -59,7 +59,8 @@ Copy `.env.example` if you want a local starting point. None of these values are
 | --- | --- | --- | --- |
 | `APP_ORIGIN` | Optional | `https://your-app.example.com` | Public origin when host headers are rewritten to an internal address |
 | `CHRONOTEK_OAUTH_CLIENT_ID` | Optional | `chronotek-grok` | OAuth client ID. Defaults to the public client `chronotek-grok`. Set to `cimd` to use this app’s published metadata document |
-| `TOKEN_ENCRYPTION_KEY` | Optional | `replace-with-32-byte-local-dev-key` | Key material for the sealed session cookie. When unset, the server derives a deployment-wide key from stable environment values |
+| `TOKEN_ENCRYPTION_KEY` | Optional | `replace-with-32-byte-local-dev-key` | Key material for the encrypted server-side session payload. When unset, the server derives a deployment-wide key from stable environment values |
+| `SESSION_STORE_DIR` | Optional | `/tmp/chronotek-virtual-office-sessions` | Directory for encrypted session files. Defaults to `chronotek-virtual-office-sessions` under the OS temp directory |
 
 Published hosts may also inject a public hostname such as `VITE_PUBLIC_HOSTNAME`. Do not commit `.env` files.
 
