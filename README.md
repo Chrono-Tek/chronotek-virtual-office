@@ -8,10 +8,10 @@ The app never writes back to Chronotek. It is meant for customers, administrator
 
 ## What you can do
 
-- **Job offices** for every visible Chronotek job, with emerald staffed rooms, amber upcoming-shift clocks, and crimson missed-shift / `*Open Schedule` alerts
-- **Team Wings** and a **Building Overview** that scales to large accounts, plus an **Active Today / All Jobs** filter
+- **Today-only job offices** for jobs that are active now, missed today, upcoming today, or completed today, with illustrated rooms, people at desks, emerald staffed glow, amber upcoming clocks, crimson missed-shift / `*Open Schedule` alerts, and dimmed checkmark rooms for completed work
+- **Team Wings** and a **Building Overview** that scales to large accounts, plus **All Today / Active Now / Upcoming / Done Today** filter chips. Empty wings with no jobs today stay hidden unless selected
 - **Travel Fleet Bay** with employees on a travel timecard and cyan arrows to the destination office or wing
-- **Break Room**, **Lobby / On-Deck**, and **Off-Site / GPS Drift** zones beside the job floor
+- **Break Room** for employees currently on an open meal or rest break, plus **Lobby / On-Deck** and **Off-Site / GPS Drift** zones beside the job floor. Break-compliance findings stay in the Action Queue
 - **Command Mode** with an urgency-sorted Action Queue, workday scrubber, legend, and a four-stop first-time walkthrough
 - **Wallboard Mode** for a clean TV view with live KPI counters
 - **Dual themes**: Tactile 3D / Glass (default) and Pixel HQ (32-bit), persisted in `localStorage`

@@ -1,7 +1,8 @@
 "use client";
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { JobOffice, OfficeSnapshot, TravelRider } from "@/lib/office/types";
+import { todayGroupLabel } from "@/lib/office/floor";
+import type { JobOffice, OfficeSnapshot, TravelRider, WingSummary } from "@/lib/office/types";
 
 type Props = {
   snapshot: OfficeSnapshot;
@@ -11,11 +12,14 @@ type Props = {
   layoutKey: string;
   highlightKey: string | null;
   selectedKey: string | null;
+  shimmer?: boolean;
   onEnterWing: (key: string) => void;
   onSelect: (key: string) => void;
 };
 
 type Arrow = { id: string; d: string };
+
+const GROUP_ORDER = ["Missed & Active Now", "Upcoming Today", "Completed Today"] as const;
 
 function curve(from: DOMRect, to: DOMRect, stage: DOMRect): string {
   const x1 = from.left - stage.left;
@@ -27,6 +31,11 @@ function curve(from: DOMRect, to: DOMRect, stage: DOMRect): string {
   return `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`;
 }
 
+function wingHasTodayJobs(wing: WingSummary, offices: JobOffice[]): boolean {
+  if (wing.key === "wing:unassigned") return offices.some((office) => office.teamKeys.length === 0);
+  return offices.some((office) => office.teamKeys.includes(wing.key));
+}
+
 export function Floorplan({
   snapshot,
   offices,
@@ -35,46 +44,54 @@ export function Floorplan({
   layoutKey,
   highlightKey,
   selectedKey,
+  shimmer = false,
   onEnterWing,
   onSelect,
 }: Props) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [arrows, setArrows] = useState<Arrow[]>([]);
+  const destinationKeys = useMemo(
+    () => new Set(snapshot.travelFleet.map((rider) => rider.destinationOfficeKey).filter((key): key is string => Boolean(key))),
+    [snapshot.travelFleet],
+  );
 
   const wings = useMemo(() => {
-    if (wingKey === "all") return snapshot.teams;
-    return snapshot.teams.filter((team) => team.key === wingKey);
-  }, [snapshot.teams, wingKey]);
+    const scoped = wingKey === "all" ? snapshot.teams : snapshot.teams.filter((team) => team.key === wingKey);
+    return scoped
+      .filter((wing) => wingHasTodayJobs(wing, snapshot.offices) || wing.key === wingKey)
+      .map((wing) => {
+        const wingOffices =
+          wing.key === "wing:unassigned"
+            ? offices.filter((office) => office.teamKeys.length === 0)
+            : offices.filter((office) => office.teamKeys.includes(wing.key));
+        return {
+          ...wing,
+          officeCount: wingOffices.length,
+          onSite: wingOffices.reduce((sum, office) => sum + office.crew.length, 0),
+        };
+      })
+      .filter((wing) => wing.officeCount > 0 || wing.key === wingKey);
+  }, [snapshot.teams, snapshot.offices, wingKey, offices]);
+
+  const groupedOffices = useMemo(() => {
+    return GROUP_ORDER.map((label) => ({
+      label,
+      offices: offices.filter((office) => todayGroupLabel(office) === label),
+    })).filter((group) => group.offices.length > 0);
+  }, [offices]);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-    const stageBox = stage.getBoundingClientRect();
-    const next: Arrow[] = [];
-    for (const rider of snapshot.travelFleet) {
-      const from = stage.querySelector(`[data-fleet="${rider.key}"]`);
-      const dest =
-        (rider.destinationOfficeKey && stage.querySelector(`#office-${CSS.escape(rider.destinationOfficeKey)}`)) ||
-        (rider.destinationWingName &&
-          stage.querySelector(`[data-wing-name="${CSS.escape(rider.destinationWingName)}"]`));
-      if (!from || !dest) continue;
-      next.push({
-        id: rider.key,
-        d: curve(from.getBoundingClientRect(), dest.getBoundingClientRect(), stageBox),
-      });
-    }
-    setArrows(next);
-    const onResize = () => {
+    const draw = () => {
       const nextStage = stageRef.current;
       if (!nextStage) return;
       const stageBox = nextStage.getBoundingClientRect();
       const next: Arrow[] = [];
       for (const rider of snapshot.travelFleet) {
         const from = nextStage.querySelector(`[data-fleet="${rider.key}"]`);
-        const dest =
-          (rider.destinationOfficeKey && nextStage.querySelector(`#office-${CSS.escape(rider.destinationOfficeKey)}`)) ||
-          (rider.destinationWingName &&
-            nextStage.querySelector(`[data-wing-name="${CSS.escape(rider.destinationWingName)}"]`));
+        if (!rider.destinationOfficeKey || !offices.some((office) => office.key === rider.destinationOfficeKey)) continue;
+        const dest = nextStage.querySelector(`#office-${CSS.escape(rider.destinationOfficeKey)}`);
         if (!from || !dest) continue;
         next.push({
           id: rider.key,
@@ -83,16 +100,17 @@ export function Floorplan({
       }
       setArrows(next);
     };
-    window.addEventListener("resize", onResize);
-    const timer = window.setTimeout(onResize, 80);
+    draw();
+    window.addEventListener("resize", draw);
+    const timer = window.setTimeout(draw, 80);
     return () => {
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", draw);
       window.clearTimeout(timer);
     };
   }, [snapshot.travelFleet, offices, overview, wingKey, layoutKey]);
 
   return (
-    <div className="floorplan" ref={stageRef}>
+    <div className={`floorplan ${shimmer ? "rebinding" : ""}`} ref={stageRef}>
       <svg className="fleet-arrows" aria-hidden="true">
         <defs>
           <marker id="cyan-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
@@ -106,72 +124,48 @@ export function Floorplan({
 
       <section className="job-floor">
         {overview ? (
-          <div className="wing-grid">
+          <div className="wing-strip">
             {wings.map((wing) => (
               <button
                 key={wing.key}
                 type="button"
-                className={`wing-block ${wing.alerts ? "alert" : ""}`}
+                className={`wing-chip ${wing.alerts ? "alert" : ""}`}
                 data-wing-name={wing.name}
                 onClick={() => onEnterWing(wing.key)}
               >
-                <span className="wing-kicker">Team Wing</span>
                 <strong>{wing.name}</strong>
                 <span>
-                  {wing.officeCount} rooms · {wing.onSite} on site
+                  {wing.officeCount} today · {wing.onSite} on site
                 </span>
-                {wing.alerts ? <em>{wing.alerts} alerts</em> : <em>On track</em>}
-                <span className="wing-crew">{wing.crewPreview.join(" · ") || "No crew on site"}</span>
               </button>
             ))}
           </div>
-        ) : (
-          <>
+        ) : null}
+
+        {groupedOffices.map((group) => (
+          <section key={group.label} className="today-group">
+            <header className="today-group-label">{group.label}</header>
             <div className="room-grid">
-              {offices.map((office) => (
+              {group.offices.map((office) => (
                 <OfficeRoom
                   key={office.key}
                   office={office}
                   highlighted={highlightKey === office.key}
                   selected={selectedKey === office.key}
+                  destination={destinationKeys.has(office.key)}
                   onSelect={onSelect}
                 />
               ))}
-              {offices.length === 0 ? <p className="muted">No job offices match this filter.</p> : null}
             </div>
-            <div className="wing-badges">
-              {[
-                ...new Map(
-                  snapshot.travelFleet
-                    .filter(
-                      (rider) =>
-                        rider.destinationOfficeKey &&
-                        !offices.some((office) => office.key === rider.destinationOfficeKey),
-                    )
-                    .map((rider) => [rider.destinationWingName ?? rider.destinationName, rider]),
-                ).values(),
-              ].map((rider) => (
-                <button
-                  key={`badge-${rider.destinationWingName ?? rider.destinationName}`}
-                  type="button"
-                  className="wing-badge"
-                  data-wing-name={rider.destinationWingName ?? rider.destinationName}
-                  onClick={() => {
-                    const team = snapshot.teams.find((item) => item.name === rider.destinationWingName);
-                    if (team) onEnterWing(team.key);
-                  }}
-                >
-                  {rider.destinationWingName ?? rider.destinationName}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+          </section>
+        ))}
+        {offices.length === 0 ? <p className="muted">No job offices match this Today filter.</p> : null}
+
       </section>
 
       <aside className="side-zones" data-tour="zones">
         <section className="zone fleet" id="zone-fleet">
-          <header>Travel Fleet</header>
+          <header>Travel Fleet Bay</header>
           {snapshot.travelFleet.map((rider) => (
             <FleetCard key={rider.key} rider={rider} onSelect={onSelect} />
           ))}
@@ -226,23 +220,32 @@ function OfficeRoom({
   office,
   highlighted,
   selected,
+  destination,
   onSelect,
 }: {
   office: JobOffice;
   highlighted: boolean;
   selected: boolean;
+  destination: boolean;
   onSelect: (key: string) => void;
 }) {
+  const openCliff = office.missedLabel === "*Open Schedule" || office.missedLabel === "*Any Employee";
   return (
     <article
       id={`office-${office.key}`}
-      className={`office-room tone-${office.tone} ${highlighted ? "hot" : ""} ${selected ? "selected" : ""}`}
+      className={`office-room tone-${office.tone} ${highlighted ? "hot" : ""} ${selected ? "selected" : ""} ${
+        destination ? "destination" : ""
+      } ${office.tone === "completed" ? "done" : ""}`}
       data-wing-name={office.teamNames[0] ?? ""}
     >
       <span className="iso-base" aria-hidden="true" />
       <button type="button" className="room-hit" onClick={() => onSelect(office.key)}>
-        <span className="room-label">{office.displayName}</span>
-        {office.missed ? <span className="alert-bang">!</span> : null}
+        <span className="room-topline">
+          <span className="room-label">{office.displayName}</span>
+          {office.teamNames[0] ? <span className="room-wing">{office.teamNames[0]}</span> : null}
+        </span>
+        {office.missed ? <span className="alert-bang">{openCliff ? "X" : "!"}</span> : null}
+        {office.tone === "completed" ? <span className="done-badge">✓</span> : null}
         {office.upcoming ? (
           <span className="clock-badge">
             <i className="clock-icon" />
@@ -250,6 +253,29 @@ function OfficeRoom({
             {office.upcoming.count > 1 ? ` · ${office.upcoming.count}` : ""}
           </span>
         ) : null}
+        <span className="office-interior" aria-hidden="true">
+          <span className="office-window" />
+          <span className="office-desks">
+            <span className="office-desk">
+              <span className="office-monitor" />
+            </span>
+            <span className="office-desk">
+              <span className="office-monitor" />
+            </span>
+          </span>
+          <span className="office-workers">
+            {office.crew.map((person) => (
+              <span
+                key={person.key}
+                className={`worker-figure ${person.overtime || person.zombie ? "ring" : ""}`}
+              >
+                <i className="worker-head" />
+                <i className="worker-body" />
+              </span>
+            ))}
+            {office.crew.length === 0 && office.tone === "upcoming" ? <span className="empty-desk-note">Waiting</span> : null}
+          </span>
+        </span>
         <span className="crew-row">
           {office.crew.map((person) => (
             <span
@@ -267,6 +293,7 @@ function OfficeRoom({
           ))}
         </span>
         {office.missedLabel ? <span className="missed-label">{office.missedLabel}</span> : null}
+        {office.completedLabel ? <span className="completed-label">{office.completedLabel}</span> : null}
       </button>
     </article>
   );
@@ -283,6 +310,9 @@ function FleetCard({ rider, onSelect }: { rider: TravelRider; onSelect: (key: st
           {rider.elapsedLabel}
           {rider.etaLabel ? ` · ${rider.etaLabel}` : ""}
         </small>
+      </span>
+      <span className="fleet-dir" aria-hidden="true">
+        →
       </span>
     </button>
   );

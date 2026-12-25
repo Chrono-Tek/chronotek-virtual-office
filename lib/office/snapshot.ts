@@ -34,19 +34,17 @@ import {
   regionalToday,
 } from "../command/time";
 import {
-  clockLabel,
+  assembleTodayOffices,
+  buildBreakRoom,
   driftFromTrack,
   elapsedLabel,
-  isBreakAssignment,
-  isMissedAssignment,
+  isOpenBreak,
   isTravelOnClock,
-  isUpcomingToday,
-  isWorkOnClock,
   lobbyCountdown,
   parseInfractions,
   startsWithinMinutes,
 } from "./floor";
-import type { ActionItem, BreakGuest, JobOffice, OfficeSnapshot, WingSummary } from "./types";
+import type { ActionItem, JobOffice, OfficeSnapshot, WingSummary } from "./types";
 
 function teamScopeHash(teamIds: string[] | null): string {
   if (!teamIds || teamIds.length === 0) return "all";
@@ -223,7 +221,7 @@ export async function buildOfficeSnapshot(input: {
     }
   }
 
-  const liveCards = assignments.filter((assignment) => isOnClock(assignment) || isTravelOnClock(assignment) || (isBreakAssignment(assignment) && assignment.clockInUtc && !assignment.clockOutUtc)).slice(0, 32);
+  const liveCards = assignments.filter((assignment) => isOnClock(assignment) || isTravelOnClock(assignment) || isOpenBreak(assignment)).slice(0, 32);
   const trackResults = hasCapability(capabilities, "supervisor.timecard_location_tracks.read")
     ? await mapPool(liveCards, liveCards.length > 8 ? 3 : 4, async (assignment) => {
         if (!assignment.timecardId) return null;
@@ -311,72 +309,18 @@ export async function buildOfficeSnapshot(input: {
     findings.filter((finding) => finding.detector === "zombie" && finding.personName).map((finding) => finding.personName!),
   );
 
-  const offices: JobOffice[] = [...siteMap.values()].map((site) => {
-    const related = assignments.filter(
-      (assignment) =>
-        (site.jobId.startsWith("name:") ? assignment.displayName === site.displayName : assignment.jobId === site.jobId) ||
-        assignment.displayName === site.displayName,
-    );
-    const teamIds = [...new Set(related.flatMap((assignment) => assignment.teamIds))];
-    const crew = related.filter(isWorkOnClock).map((assignment) => ({
-      key: shiftKey(assignment),
-      name: assignment.employeeName,
-      clockInLabel: clockLabel(assignment.clockInDisplay, assignment.clockInUtc, timeZone),
-      durationLabel: elapsedLabel(assignment.elapsedMinutes || assignment.actualPaidMinutes),
-      overtime: overtimeNames.has(assignment.employeeName) || assignment.overScheduledMinutes > 0,
-      zombie: zombieNames.has(assignment.employeeName),
-    }));
-    const upcomingShifts = related.filter((assignment) => isUpcomingToday(assignment, today, nowMs));
-    const missedShifts = related.filter((assignment) => isMissedAssignment(assignment, nowMs));
-    const nextUpcoming = upcomingShifts
-      .slice()
-      .sort((a, b) => Date.parse(a.scheduledStartUtc ?? "") - Date.parse(b.scheduledStartUtc ?? ""))[0];
-    const missed = missedShifts.length > 0;
-    const tone = missed
-      ? ("missed" as const)
-      : crew.length > 0
-        ? ("healthy" as const)
-        : upcomingShifts.length > 0
-          ? ("upcoming" as const)
-          : findings.some((finding) => finding.siteName === site.displayName)
-            ? ("warning" as const)
-            : ("quiet" as const);
-    const activeToday =
-      crew.length > 0 ||
-      upcomingShifts.length > 0 ||
-      missed ||
-      related.some((assignment) => assignment.workDate === today) ||
-      findings.some((finding) => finding.siteName === site.displayName);
-
-    return {
-      key: officeKey(site.jobId.startsWith("name:") ? null : site.jobId, site.displayName),
-      displayName: site.displayName,
-      teamKeys: teamIds.map((id) => teamKeyById.get(id)).filter((key): key is string => Boolean(key)),
-      teamNames: teamIds.map((id) => teamNameById.get(id)).filter((name): name is string => Boolean(name)),
-      tone,
-      activeToday,
-      crew,
-      upcoming: nextUpcoming
-        ? {
-            nextTimeLabel:
-              clockLabel(nextUpcoming.scheduledStartDisplay, nextUpcoming.scheduledStartUtc, timeZone) ??
-              "Today",
-            count: upcomingShifts.length,
-          }
-        : null,
-      missed,
-      missedLabel: missed
-        ? missedShifts[0]?.employeeId === "openschedules"
-          ? "*Open Schedule"
-          : missedShifts[0]?.employeeId === "anyemployee"
-            ? "*Any Employee"
-            : `Missed shift${
-                clockLabel(missedShifts[0]?.scheduledStartDisplay ?? null, missedShifts[0]?.scheduledStartUtc ?? null, timeZone)
-                  ? ` · ${clockLabel(missedShifts[0]?.scheduledStartDisplay ?? null, missedShifts[0]?.scheduledStartUtc ?? null, timeZone)}`
-                  : ""
-              }`
-        : null,
-    };
+  const offices: JobOffice[] = assembleTodayOffices({
+    sites: [...siteMap.values()],
+    assignments,
+    overtimeNames,
+    zombieNames,
+    today,
+    nowMs,
+    timeZone,
+    officeKey,
+    shiftKey,
+    teamKeyById,
+    teamNameById,
   });
 
   const officeByName = new Map(offices.map((office) => [office.displayName, office]));
@@ -407,36 +351,7 @@ export async function buildOfficeSnapshot(input: {
     };
   });
 
-  const breakRoom: BreakGuest[] = assignments
-    .filter(
-      (assignment) =>
-        isBreakAssignment(assignment) &&
-        !assignment.standIn &&
-        Boolean(assignment.clockInUtc) &&
-        !assignment.clockOutUtc,
-    )
-    .map((assignment) => ({
-      key: shiftKey(assignment),
-      name: assignment.employeeName,
-      kindLabel: assignment.kind.toLowerCase().includes("meal") || assignment.kind.toLowerCase().includes("lunch")
-        ? "Meal break"
-        : "Rest break",
-      elapsedLabel: elapsedLabel(assignment.elapsedMinutes || assignment.actualPaidMinutes),
-      officeName: assignment.displayName,
-    }));
-
-  if (cacEnabled) {
-    for (const finding of findings.filter((item) => item.severity === "cac" && item.personName)) {
-      if (breakRoom.some((guest) => guest.name === finding.personName)) continue;
-      breakRoom.push({
-        key: sealRef({ kind: "cac", id: finding.targetId ?? finding.personName ?? "cac", extra: finding.workDate ?? undefined }),
-        name: finding.personName!,
-        kindLabel: "Break compliance",
-        elapsedLabel: finding.impact || "Review",
-        officeName: finding.siteName,
-      });
-    }
-  }
+  const breakRoom = buildBreakRoom(assignments, shiftKey);
 
   const lobby = assignments
     .filter((assignment) => startsWithinMinutes(assignment, nowMs, 60))
@@ -512,9 +427,7 @@ export async function buildOfficeSnapshot(input: {
     const zone =
       finding.detector === "route-cac" && finding.targetKind === "travel"
         ? ("fleet" as const)
-        : finding.detector === "route-cac" && finding.severity === "cac"
-          ? ("break" as const)
-          : drift.some((guest) => guest.name === finding.personName)
+        : drift.some((guest) => guest.name === finding.personName)
             ? ("drift" as const)
             : null;
     return {
@@ -602,7 +515,7 @@ export async function buildOfficeSnapshot(input: {
     regions,
     payPeriod: payPeriodSummary(payPeriods, timeZone),
     kpis: {
-      activeJobs: offices.filter((office) => office.activeToday).length,
+      activeJobs: offices.length,
       onSite: offices.reduce((sum, office) => sum + office.crew.length, 0),
       inTransit: travelFleet.length,
       onBreak: breakRoom.length,

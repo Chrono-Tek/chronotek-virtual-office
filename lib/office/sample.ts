@@ -48,28 +48,28 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
       {
         key: "sample:team:metro",
         name: "Metro Crew",
-        onSite: 2,
+        onSite: 0,
         alerts: 2,
         officeCount: 2,
-        crewPreview: ["Priya Shah", "Noah Brooks"],
+        crewPreview: [],
       },
       {
         key: "sample:team:harbor",
         name: "Harbor",
         onSite: 1,
         alerts: 1,
-        officeCount: 1,
+        officeCount: 2,
         crewPreview: ["Mina Patel"],
       },
     ],
     regions: [],
     payPeriod: { label: "Pay period ends Fri, Dec 26", remaining: "1d 8h left" },
     kpis: {
-      activeJobs: 5,
-      onSite: 7,
+      activeJobs: 6,
+      onSite: 5,
       inTransit: 3,
       onBreak: 2,
-      alerts: 3,
+      alerts: 4,
     },
     offices: [
       {
@@ -100,6 +100,8 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         upcoming: null,
         missed: false,
         missedLabel: null,
+        completedCount: 0,
+        completedLabel: null,
       },
       {
         key: "sample:job:oakridge",
@@ -129,6 +131,8 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         upcoming: null,
         missed: false,
         missedLabel: null,
+        completedCount: 0,
+        completedLabel: null,
       },
       {
         key: "sample:job:metro",
@@ -141,6 +145,8 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         upcoming: null,
         missed: true,
         missedLabel: "Missed shift · 9:15 AM",
+        completedCount: 0,
+        completedLabel: null,
       },
       {
         key: "sample:job:northview",
@@ -153,13 +159,15 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         upcoming: { nextTimeLabel: "10:00 AM", count: 1 },
         missed: false,
         missedLabel: null,
+        completedCount: 0,
+        completedLabel: null,
       },
       {
         key: "sample:job:harbor",
         displayName: "Harbor Depot",
         teamKeys: ["sample:team:harbor"],
         teamNames: ["Harbor"],
-        tone: "warning",
+        tone: "healthy",
         activeToday: true,
         crew: [
           {
@@ -174,18 +182,22 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         upcoming: null,
         missed: false,
         missedLabel: null,
+        completedCount: 0,
+        completedLabel: null,
       },
       {
-        key: "sample:job:westfield",
-        displayName: "Westfield Annex",
+        key: "sample:job:lakeside",
+        displayName: "Lakeside Warehouse",
         teamKeys: ["sample:team:harbor"],
         teamNames: ["Harbor"],
-        tone: "quiet",
-        activeToday: false,
+        tone: "completed",
+        activeToday: true,
         crew: [],
         upcoming: null,
         missed: false,
         missedLabel: null,
+        completedCount: 2,
+        completedLabel: "2 shifts done · last out 2:15 PM",
       },
     ],
     travelFleet: [
@@ -318,6 +330,19 @@ export function buildSampleSnapshot(now = new Date()): OfficeSnapshot {
         targetZone: null,
         bench: [],
       },
+      {
+        key: "sample:alert:cac",
+        severity: "cac",
+        title: "Break compliance review",
+        detail: "Priya Shah has a California break-compliance item waiting in the Action Queue.",
+        personName: "Priya Shah",
+        siteName: "Metro Tower",
+        impact: "Review",
+        targetKey: "sample:alert:cac",
+        targetOfficeKey: "sample:job:metro",
+        targetZone: null,
+        bench: [],
+      },
     ],
     timeline: [
       {
@@ -377,13 +402,22 @@ export function inspectSampleEntity(targetKey: string): InspectorDetail {
       title: office.displayName,
       kind: "Job Office",
       siteName: office.displayName,
-      status: office.missed ? "Missed shift" : office.crew.length ? "Staffed" : office.upcoming ? "Upcoming" : "Quiet",
-      statusTone: office.missed ? "warning" : office.crew.length ? "live" : "coverage",
+      status: office.missed
+        ? "Missed shift"
+        : office.crew.length
+          ? "Staffed"
+          : office.upcoming
+            ? "Upcoming"
+            : office.tone === "completed"
+              ? "Completed today"
+              : "Quiet",
+      statusTone: office.missed ? "warning" : office.crew.length ? "live" : office.tone === "completed" ? "calm" : "coverage",
       lines: [
         office.teamNames.length ? `Wing ${office.teamNames.join(", ")}` : "Unassigned wing",
         office.crew.length ? `${office.crew.length} on site` : "No one on the clock",
         office.upcoming ? `Next shift ${office.upcoming.nextTimeLabel}` : null,
         office.missedLabel,
+        office.completedLabel,
         "This office is rendered from the job name, including sites with no map pin.",
       ].filter((line): line is string => Boolean(line)),
     };
