@@ -1,7 +1,9 @@
 import type { CepFinding } from "../command/cep";
 import type { cacheTelemetry } from "../command/cache";
 
-export type OfficeTone = "healthy" | "upcoming" | "missed" | "quiet" | "warning";
+export type OfficeTone = "healthy" | "upcoming" | "missed" | "completed" | "quiet" | "warning";
+
+export type TodayFilter = "all" | "active" | "upcoming" | "done";
 
 export type OfficePerson = {
   key: string;
@@ -23,6 +25,8 @@ export type JobOffice = {
   upcoming: { nextTimeLabel: string; count: number } | null;
   missed: boolean;
   missedLabel: string | null;
+  completedCount: number;
+  completedLabel: string | null;
 };
 
 export type WingSummary = {

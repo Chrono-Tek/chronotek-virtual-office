@@ -5,10 +5,12 @@ import {
   isLateUncovered,
   isOnClock,
   type Assignment,
+  type JobSite,
   type LocationTrack,
 } from "../command/model";
 import { asArray, asRecord, asString } from "../command/parse";
 import { isStandInEmployee } from "../command/privacy";
+import type { BreakGuest, JobOffice, OfficePerson, TodayFilter } from "./types";
 
 export function isBreakAssignment(assignment: Assignment): boolean {
   const kind = assignment.kind.toLowerCase();
@@ -18,6 +20,20 @@ export function isBreakAssignment(assignment: Assignment): boolean {
     kind.includes("rest") ||
     kind === "lunch"
   );
+}
+
+export function isOpenBreak(assignment: Assignment): boolean {
+  return (
+    isBreakAssignment(assignment) &&
+    !assignment.standIn &&
+    Boolean(assignment.clockInUtc) &&
+    !assignment.clockOutUtc
+  );
+}
+
+export function breakKindLabel(assignment: Assignment): string {
+  const kind = assignment.kind.toLowerCase();
+  return kind.includes("meal") || kind.includes("lunch") ? "Meal break" : "Rest break";
 }
 
 export function isTravelOnClock(assignment: Assignment): boolean {
@@ -57,10 +73,70 @@ export function lobbyCountdown(
   return `Starts in ${minutes}m · ${clock}`;
 }
 
+export function isTodayAssignment(assignment: Assignment, today: string): boolean {
+  return !assignment.workDate || assignment.workDate === today;
+}
+
 export function isMissedAssignment(assignment: Assignment, nowMs: number): boolean {
   if (assignment.kind === "travel" || isBreakAssignment(assignment)) return false;
   if (assignment.employeeId === "openschedules" || assignment.employeeId === "anyemployee") return true;
   return isLateUncovered(assignment, nowMs);
+}
+
+export function isMissedToday(assignment: Assignment, today: string, nowMs: number): boolean {
+  return isTodayAssignment(assignment, today) && isMissedAssignment(assignment, nowMs);
+}
+
+export function isCompletedToday(assignment: Assignment, today: string): boolean {
+  if (assignment.standIn || assignment.kind === "travel" || isBreakAssignment(assignment)) return false;
+  if (!isTodayAssignment(assignment, today)) return false;
+  return Boolean(assignment.clockInUtc && assignment.clockOutUtc);
+}
+
+export function completedTodayLabel(count: number, lastOutLabel: string | null): string {
+  const shifts = count === 1 ? "1 shift done" : `${count} shifts done`;
+  return lastOutLabel ? `${shifts} · last out ${lastOutLabel}` : shifts;
+}
+
+export function isTodayOffice(office: JobOffice): boolean {
+  return (
+    office.missed ||
+    office.crew.length > 0 ||
+    Boolean(office.upcoming) ||
+    office.tone === "completed" ||
+    office.completedCount > 0
+  );
+}
+
+export function todayOfficeRank(office: JobOffice): number {
+  if (office.missed || office.tone === "missed") return 0;
+  if (office.crew.length > 0 || office.tone === "healthy") return 1;
+  if (office.upcoming || office.tone === "upcoming") return 2;
+  if (office.tone === "completed" || office.completedCount > 0) return 3;
+  return 4;
+}
+
+export function sortTodayOffices(offices: JobOffice[]): JobOffice[] {
+  return offices.slice().sort((left, right) => {
+    const rank = todayOfficeRank(left) - todayOfficeRank(right);
+    if (rank !== 0) return rank;
+    return left.displayName.localeCompare(right.displayName);
+  });
+}
+
+export function matchesTodayFilter(office: JobOffice, filter: TodayFilter): boolean {
+  if (filter === "all") return isTodayOffice(office);
+  if (filter === "active") return office.crew.length > 0 || office.tone === "healthy";
+  if (filter === "upcoming") return Boolean(office.upcoming) || office.tone === "upcoming";
+  return office.tone === "completed";
+}
+
+export function todayGroupLabel(office: JobOffice): "Missed & Active Now" | "Upcoming Today" | "Completed Today" {
+  if (office.missed || office.crew.length > 0 || office.tone === "missed" || office.tone === "healthy") {
+    return "Missed & Active Now";
+  }
+  if (office.upcoming || office.tone === "upcoming") return "Upcoming Today";
+  return "Completed Today";
 }
 
 export function isUpcomingToday(assignment: Assignment, today: string, nowMs: number): boolean {
@@ -163,4 +239,114 @@ export function clockLabel(
   timeZone: string,
 ): string | null {
   return formatTime(display ?? utc, { timeZone });
+}
+
+export function buildBreakRoom(
+  assignments: Assignment[],
+  shiftKey: (assignment: Assignment) => string,
+): BreakGuest[] {
+  return assignments.filter(isOpenBreak).map((assignment) => ({
+    key: shiftKey(assignment),
+    name: assignment.employeeName,
+    kindLabel: breakKindLabel(assignment),
+    elapsedLabel: elapsedLabel(assignment.elapsedMinutes || assignment.actualPaidMinutes),
+    officeName: assignment.displayName,
+  }));
+}
+
+function relatedAssignments(site: JobSite, assignments: Assignment[]): Assignment[] {
+  return assignments.filter(
+    (assignment) =>
+      (site.jobId.startsWith("name:") ? assignment.displayName === site.displayName : assignment.jobId === site.jobId) ||
+      assignment.displayName === site.displayName,
+  );
+}
+
+function missedShiftLabel(assignment: Assignment | undefined, timeZone: string): string | null {
+  if (!assignment) return null;
+  if (assignment.employeeId === "openschedules") return "*Open Schedule";
+  if (assignment.employeeId === "anyemployee") return "*Any Employee";
+  const start = clockLabel(assignment.scheduledStartDisplay, assignment.scheduledStartUtc, timeZone);
+  return start ? `Missed shift · ${start}` : "Missed shift";
+}
+
+export function assembleTodayOffices(input: {
+  sites: JobSite[];
+  assignments: Assignment[];
+  overtimeNames: Set<string>;
+  zombieNames: Set<string>;
+  today: string;
+  nowMs: number;
+  timeZone: string;
+  officeKey: (jobId: string | null, displayName: string) => string;
+  shiftKey: (assignment: Assignment) => string;
+  teamKeyById?: Map<string, string>;
+  teamNameById?: Map<string, string>;
+}): JobOffice[] {
+  const offices = input.sites.map((site) => {
+    const related = relatedAssignments(site, input.assignments);
+    const teamIds = [...new Set(related.flatMap((assignment) => assignment.teamIds))];
+    const crew: OfficePerson[] = related.filter(isWorkOnClock).map((assignment) => ({
+      key: input.shiftKey(assignment),
+      name: assignment.employeeName,
+      clockInLabel: clockLabel(assignment.clockInDisplay, assignment.clockInUtc, input.timeZone),
+      durationLabel: elapsedLabel(assignment.elapsedMinutes || assignment.actualPaidMinutes),
+      overtime: input.overtimeNames.has(assignment.employeeName) || assignment.overScheduledMinutes > 0,
+      zombie: input.zombieNames.has(assignment.employeeName),
+    }));
+    const upcomingShifts = related.filter((assignment) => isUpcomingToday(assignment, input.today, input.nowMs));
+    const missedShifts = related.filter((assignment) => isMissedToday(assignment, input.today, input.nowMs));
+    const completedShifts = related
+      .filter((assignment) => isCompletedToday(assignment, input.today))
+      .slice()
+      .sort((left, right) => Date.parse(right.clockOutUtc ?? "") - Date.parse(left.clockOutUtc ?? ""));
+    const nextUpcoming = upcomingShifts
+      .slice()
+      .sort((left, right) => Date.parse(left.scheduledStartUtc ?? "") - Date.parse(right.scheduledStartUtc ?? ""))[0];
+    const missed = missedShifts.length > 0;
+    const lastCompleted = completedShifts[0];
+    const lastOutLabel = lastCompleted
+      ? clockLabel(lastCompleted.clockOutDisplay, lastCompleted.clockOutUtc, input.timeZone)
+      : null;
+    const completedCount = completedShifts.length;
+    const completedOnly = completedCount > 0 && crew.length === 0 && !missed && upcomingShifts.length === 0;
+    const tone = missed
+      ? ("missed" as const)
+      : crew.length > 0
+        ? ("healthy" as const)
+        : upcomingShifts.length > 0
+          ? ("upcoming" as const)
+          : completedOnly
+            ? ("completed" as const)
+            : ("quiet" as const);
+    const teamKeyById = input.teamKeyById;
+    const teamNameById = input.teamNameById;
+
+    return {
+      key: input.officeKey(site.jobId.startsWith("name:") ? null : site.jobId, site.displayName),
+      displayName: site.displayName,
+      teamKeys: teamKeyById
+        ? teamIds.map((id) => teamKeyById.get(id)).filter((key): key is string => Boolean(key))
+        : teamIds,
+      teamNames: teamNameById
+        ? teamIds.map((id) => teamNameById.get(id)).filter((name): name is string => Boolean(name))
+        : [...new Set(related.flatMap((assignment) => assignment.teamNames))],
+      tone,
+      activeToday: tone !== "quiet",
+      crew,
+      upcoming: nextUpcoming
+        ? {
+            nextTimeLabel:
+              clockLabel(nextUpcoming.scheduledStartDisplay, nextUpcoming.scheduledStartUtc, input.timeZone) ?? "Today",
+            count: upcomingShifts.length,
+          }
+        : null,
+      missed,
+      missedLabel: missed ? missedShiftLabel(missedShifts[0], input.timeZone) : null,
+      completedCount,
+      completedLabel: completedCount > 0 ? completedTodayLabel(completedCount, lastOutLabel) : null,
+    };
+  });
+
+  return sortTodayOffices(offices.filter(isTodayOffice));
 }

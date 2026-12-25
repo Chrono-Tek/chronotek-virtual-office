@@ -15,7 +15,8 @@ import {
 } from "@/lib/command/tour";
 import { formatHourLabel, formatWorkDate } from "@/lib/format";
 import { regionalHour } from "@/lib/command/time";
-import type { InspectorDetail, OfficeSnapshot } from "@/lib/office/types";
+import { matchesTodayFilter, sortTodayOffices } from "@/lib/office/floor";
+import type { InspectorDetail, OfficeSnapshot, TodayFilter } from "@/lib/office/types";
 
 type Props = {
   authenticated: boolean;
@@ -25,12 +26,20 @@ type Props = {
 };
 
 const LEGEND = [
-  { id: "healthy", label: "Staffed & healthy", swatch: "emerald" },
-  { id: "upcoming", label: "Upcoming shift today", swatch: "amber" },
-  { id: "missed", label: "Missed shift / open cliff", swatch: "crimson" },
+  { id: "healthy", label: "Active now / staffed", swatch: "emerald" },
+  { id: "upcoming", label: "Upcoming today", swatch: "amber" },
+  { id: "missed", label: "Missed today / open cliff", swatch: "crimson" },
+  { id: "completed", label: "Completed today", swatch: "slate" },
   { id: "overtime", label: "Overtime / zombie ring", swatch: "purple" },
   { id: "travel", label: "Travel Fleet arrow", swatch: "cyan" },
   { id: "drift", label: "Off-site / GPS drift", swatch: "rose" },
+];
+
+const TODAY_CHIPS: Array<{ id: TodayFilter; label: string }> = [
+  { id: "all", label: "All Today" },
+  { id: "active", label: "Active Now" },
+  { id: "upcoming", label: "Upcoming" },
+  { id: "done", label: "Done Today" },
 ];
 
 export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }: Props) {
@@ -39,7 +48,7 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
   const [theme, setTheme] = useState<OfficeTheme>("tactile");
   const [wallboard, setWallboard] = useState(false);
   const [wingKey, setWingKey] = useState("all");
-  const [activeOnly, setActiveOnly] = useState(true);
+  const [todayFilter, setTodayFilter] = useState<TodayFilter>("all");
   const [queueOpen, setQueueOpen] = useState(true);
   const [legendOpen, setLegendOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -48,7 +57,14 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
   const [scrubHour, setScrubHour] = useState<number | null>(null);
   const [tourStep, setTourStep] = useState<number | null>(null);
   const [quietHint, setQuietHint] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [rebinding, setRebinding] = useState(false);
+  const [loadLabel, setLoadLabel] = useState("Opening today's floor…");
   const tourStarted = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const rebindTimer = useRef<number | null>(null);
+  const snapshotRef = useRef<OfficeSnapshot | null>(null);
+  snapshotRef.current = snapshot;
 
   useEffect(() => {
     setTheme(readTheme(window.localStorage));
@@ -61,29 +77,52 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
     document.documentElement.dataset.theme = next;
   };
 
+  const pulseRebind = (label: string) => {
+    setLoadLabel(label);
+    setRebinding(true);
+    if (rebindTimer.current) window.clearTimeout(rebindTimer.current);
+    rebindTimer.current = window.setTimeout(() => setRebinding(false), 320);
+  };
+
   const loadSnapshot = useCallback(async (manual = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setLoadLabel(manual || snapshotRef.current ? "Refreshing today's floor…" : "Opening today's floor…");
     try {
       const params = new URLSearchParams();
       if (!authenticated) params.set("sample", "1");
       if (manual) params.set("refresh", "1");
       const query = params.toString() ? `?${params.toString()}` : "";
-      const response = await fetch(`/api/command/snapshot${query}`, { cache: "no-store" });
+      const response = await fetch(`/api/command/snapshot${query}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       const body = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(body.message || "The virtual office could not refresh.");
         return;
       }
       setSnapshot(body as OfficeSnapshot);
       setError(null);
-    } catch {
+    } catch (caught) {
+      if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return;
       setError("The virtual office could not reach the live BFF.");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [authenticated]);
 
   useEffect(() => {
     void loadSnapshot();
     const timer = window.setInterval(() => void loadSnapshot(), 45_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      abortRef.current?.abort();
+      if (rebindTimer.current) window.clearTimeout(rebindTimer.current);
+    };
   }, [loadSnapshot]);
 
   useEffect(() => {
@@ -115,15 +154,22 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
     }
   }, []);
 
+  const visibleWings = useMemo(() => {
+    if (!snapshot) return [];
+    return snapshot.teams.filter((team) => team.officeCount > 0 || team.key === wingKey);
+  }, [snapshot, wingKey]);
+
   const visibleOffices = useMemo(() => {
     if (!snapshot) return [];
-    return snapshot.offices.filter((office) => {
-      if (activeOnly && !office.activeToday) return false;
-      if (wingKey === "all") return true;
-      if (wingKey === "wing:unassigned") return office.teamKeys.length === 0;
-      return office.teamKeys.includes(wingKey);
-    });
-  }, [snapshot, activeOnly, wingKey]);
+    return sortTodayOffices(
+      snapshot.offices.filter((office) => {
+        if (!matchesTodayFilter(office, todayFilter)) return false;
+        if (wingKey === "all") return true;
+        if (wingKey === "wing:unassigned") return office.teamKeys.length === 0;
+        return office.teamKeys.includes(wingKey);
+      }),
+    );
+  }, [snapshot, todayFilter, wingKey]);
 
   const replayOffices = useMemo(() => {
     if (scrubHour == null || !snapshot) return visibleOffices;
@@ -150,9 +196,28 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
     setTourStep(0);
   };
 
+  const selectWing = (next: string) => {
+    setWingKey(next);
+    const name =
+      next === "all" ? "Building Overview" : snapshot?.teams.find((team) => team.key === next)?.name ?? "this wing";
+    pulseRebind(next === "all" ? "Switching to Building Overview…" : `Switching to ${name}…`);
+  };
+
+  const selectTodayFilter = (next: TodayFilter) => {
+    setTodayFilter(next);
+    const label = TODAY_CHIPS.find((chip) => chip.id === next)?.label ?? "Today";
+    pulseRebind(`Showing ${label}…`);
+  };
+
+  const showProgress = loading || rebinding;
+
   if (!snapshot) {
     return (
       <div className="office-boot" data-theme={theme}>
+        <div className={`top-progress ${showProgress ? "on" : ""}`} aria-hidden="true" />
+        <div className="load-pill" role="status">
+          {loadLabel}
+        </div>
         <p>Opening the Virtual Office…</p>
       </div>
     );
@@ -160,34 +225,54 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
 
   return (
     <div className={`office-shell ${wallboard ? "wallboard" : "command"}`} data-theme={theme}>
+      <div className={`top-progress ${showProgress ? "on" : ""}`} aria-hidden="true" />
+      {showProgress ? (
+        <div className="load-pill" role="status">
+          {loadLabel}
+        </div>
+      ) : null}
+
       <header className="office-top">
         <div className="brand-block">
           <div className="brand-mark">VO</div>
           <div>
             <h1>Chronotek Virtual Office</h1>
-            <p>Real-time Operations · Live from the Field</p>
+            <p>Today&apos;s living offices · Live from the Field</p>
           </div>
         </div>
         <div className="top-controls" data-tour="scope">
-          <label className="wing-select">
-            <span>Wing</span>
-            <select value={wingKey} onChange={(event) => setWingKey(event.target.value)}>
-              <option value="all">All Wings (Building Overview)</option>
-              {snapshot.teams.map((team) => (
-                <option key={team.key} value={team.key}>
-                  {team.name} · {team.onSite} on site{team.alerts ? ` · ${team.alerts} alerts` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          {wallboard ? null : (
+          <div className="wing-chips" role="group" aria-label="Wing">
             <button
               type="button"
-              className={`pill ${activeOnly ? "on" : ""}`}
-              onClick={() => setActiveOnly((value) => !value)}
+              className={`pill ${wingKey === "all" ? "on" : ""}`}
+              onClick={() => selectWing("all")}
             >
-              {activeOnly ? "Active Today" : "All Jobs"}
+              All Wings
             </button>
+            {visibleWings.map((team) => (
+              <button
+                key={team.key}
+                type="button"
+                className={`pill ${wingKey === team.key ? "on" : ""}`}
+                onClick={() => selectWing(team.key)}
+              >
+                {team.name}
+              </button>
+            ))}
+          </div>
+          {wallboard ? null : (
+            <div className="today-chips" role="group" aria-label="Today filter">
+              {TODAY_CHIPS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className={`pill ${todayFilter === chip.id ? "on" : ""}`}
+                  onClick={() => selectTodayFilter(chip.id)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
           )}
           <div className="theme-switch" role="group" aria-label="Theme">
             <button type="button" className={theme === "tactile" ? "on" : ""} onClick={() => applyTheme("tactile")}>
@@ -208,6 +293,11 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
         </div>
         <div className="top-status">
           <span className={`live-dot ${snapshot.sync.status}`}>{snapshot.sync.label}</span>
+          {wallboard ? null : (
+            <button type="button" className="ghost" onClick={() => void loadSnapshot(true)}>
+              Refresh
+            </button>
+          )}
           {wallboard ? null : authenticated ? (
             <button type="button" className="ghost" onClick={onSignOut}>
               Sign out
@@ -234,7 +324,7 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
 
       {wallboard ? (
         <div className="kpi-strip">
-          <div><strong>{snapshot.kpis.activeJobs}</strong><span>Active Jobs</span></div>
+          <div><strong>{snapshot.kpis.activeJobs}</strong><span>Today&apos;s Jobs</span></div>
           <div><strong>{snapshot.kpis.onSite}</strong><span>On Site</span></div>
           <div><strong>{snapshot.kpis.inTransit}</strong><span>In Transit</span></div>
           <div><strong>{snapshot.kpis.onBreak}</strong><span>On Break</span></div>
@@ -283,16 +373,17 @@ export function OfficeApp({ authenticated, onSignIn, onDeviceSignIn, onSignOut }
           </aside>
         ) : null}
 
-        <main className="floor-stage" data-tour="floor">
+        <main className={`floor-stage ${rebinding || loading ? "shimmer" : ""}`} data-tour="floor">
           <Floorplan
             snapshot={snapshot}
             offices={replayOffices}
             wingKey={wingKey}
             overview={wingKey === "all"}
-            layoutKey={`${wallboard ? "wall" : "command"}-${theme}-${wingKey}`}
+            layoutKey={`${wallboard ? "wall" : "command"}-${theme}-${wingKey}-${todayFilter}`}
             highlightKey={highlightKey}
             selectedKey={selectedKey}
-            onEnterWing={setWingKey}
+            shimmer={rebinding || loading}
+            onEnterWing={selectWing}
             onSelect={(key) => void openInspector(key)}
           />
         </main>

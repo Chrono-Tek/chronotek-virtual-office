@@ -13,7 +13,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "floor",
     title: "Every job is an office",
-    body: "Staffed rooms glow emerald. Amber clocks mark upcoming shifts. A crimson room with a bold ! means a missed shift or an *Open Schedule cliff. Tap Legend anytime for the full key.",
+    body: "Today's offices show people at desks. Staffed rooms glow emerald. Amber clocks mark upcoming shifts. A crimson room with a bold ! or X means a missed shift or an *Open Schedule cliff. Dim rooms with a checkmark finished today. Tap Legend anytime for the full key.",
     targets: ['[data-tour="floor"]', '[data-tour="legend"]'],
   },
   {
@@ -25,7 +25,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "zones",
     title: "Fleet, breaks, lobby, and drift",
-    body: "Travel Fleet shows people on a travel timecard with a cyan arrow to their destination office. Break Room, Lobby, and the Off-Site bay sit beside the job offices. Slide the workday bar to replay earlier shifts.",
+    body: "Travel Fleet Bay shows people on a travel timecard with a cyan arrow to their destination office. Break Room holds only people currently on a meal or rest break. Lobby and the Off-Site bay sit beside the job offices. Slide the workday bar to replay earlier shifts.",
     targets: ['[data-tour="zones"]', '[data-tour="scrubber"]'],
   },
   {
